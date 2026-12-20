@@ -1,0 +1,38 @@
+{
+  "schema": "prototypowanie.pay-channels/v1",
+  "channel_id": "pay-onitok-com",
+  "domain": "pay.onitok.com",
+  "parent_domain": "onitok.com",
+  "source_repository": "onitok-com/pay",
+  "billing_model": ["subscription", "one_time"],
+  "gateway": {
+    "mode": "geo-routed-upstream",
+    "router_api_url": "https://api.prototypowanie.pl",
+    "default_entity": "prototypowanie.pl",
+    "protocol": "hmac-sha256/v1",
+    "hmac_headers": ["X-Channel-Id", "X-Router-Timestamp", "X-Router-Signature"]
+  },
+  "geo_routes": {
+    "PL": {
+      "billing_entity": "prototypowanie-pl",
+      "currency": "PLN",
+      "vat_bps": 2300,
+      "provider_order": ["przelewy24", "tpay", "payu", "stripe", "bank_transfer", "sandbox"]
+    },
+    "EU": {
+      "billing_entity": "prototypowanie-pl-eu",
+      "currency": "EUR",
+      "vat_bps_with_vat_id": 0,
+      "vat_bps_without_vat_id": 2300,
+      "provider_order": ["stripe", "paypal", "bank_transfer", "sandbox"],
+      "future_regional_router": true
+    },
+    "GLOBAL": {
+      "billing_entity": "prototypowanie-pl-global",
+      "currency": "USD",
+      "vat_bps": 0,
+      "provider_order": ["stripe", "paypal", "bank_transfer", "sandbox"],
+      "future_regional_router": true
+    }
+  }
+}
