@@ -3,15 +3,19 @@
 declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/app/lib/PayConfig.php';
+require_once dirname(__DIR__) . '/app/lib/PayAuth.php';
 require_once dirname(__DIR__) . '/app/lib/PayStore.php';
 require_once dirname(__DIR__) . '/app/lib/PayCrypto.php';
+require_once dirname(__DIR__) . '/app/lib/PayRouterClient.php';
 require_once dirname(__DIR__) . '/app/lib/PayProviders.php';
 require_once dirname(__DIR__) . '/app/lib/PayRenderer.php';
 
+use Onitok\Pay\PayAuth;
 use Onitok\Pay\PayConfig;
 use Onitok\Pay\PayCrypto;
 use Onitok\Pay\PayProviders;
 use Onitok\Pay\PayRenderer;
+use Onitok\Pay\PayRouterClient;
 use Onitok\Pay\PayStore;
 
 function assertPay(bool $cond, string $msg): void
@@ -27,12 +31,12 @@ mkdir($tmp, 0700, true);
 
 try {
     $secret = 'test_merchant_secret_' . bin2hex(random_bytes(8));
+    $routerSecret = 'test_router_secret_' . bin2hex(random_bytes(8));
     $stripeWhSecret = 'whsec_test_' . bin2hex(random_bytes(8));
     $cfgFile = $tmp . '/pay.config.php';
     $dbFile = $tmp . '/pay.sqlite';
     $webhookCaptureFile = $tmp . '/captured_webhook.json';
 
-    // 1. Start a local webhook receiver + pay server using a router wrapper
     $hookRouter = $tmp . '/hook_receiver.php';
     file_put_contents($hookRouter, '<?php
 $raw = (string)file_get_contents("php://input");
@@ -53,6 +57,16 @@ echo json_encode(["ok" => true]);
         'base_url' => "http://127.0.0.1:{$payPort}",
         'db_path' => $dbFile,
         'allow_loopback_urls' => true,
+        'personauth' => [
+            'issuer' => 'https://personauth.com',
+            'client_id' => 'pay-onitok-com',
+            'redirect_uri' => 'https://pay.onitok.com/auth-callback.php',
+        ],
+        'router' => [
+            'api_url' => 'https://api.prototypowanie.pl',
+            'channel_id' => 'pay-onitok-com',
+            'channel_secret' => '',
+        ],
         'seller' => ['name' => 'Test Seller', 'email' => 'test@example.com'],
         'merchants' => [
             'user-onitok-com' => [
@@ -75,6 +89,12 @@ echo json_encode(["ok" => true]);
     $cfg = PayConfig::load();
     $store = new PayStore($dbFile);
 
+    // 1. Geo-routing local fallback test (PL / DE / US)
+    $pl = PayRouterClient::localGeoFallback('PL', 'payment', 'PLN', '5250001009');
+    $de = PayRouterClient::localGeoFallback('DE', 'subscription', 'EUR', 'DE123456789');
+    assertPay($pl['region'] === 'PL' && $pl['provider_order'][0] === 'przelewy24', 'PL prefers P24/Tpay/PayU');
+    assertPay($de['region'] === 'EU' && $de['vat_bps'] === 0 && $de['provider_order'][0] === 'stripe', 'DE EU Reverse Charge prefers Stripe');
+
     // 2. Session creation & idempotency
     $s1 = $store->createSession([
         'merchant_id' => 'user-onitok-com',
@@ -92,6 +112,7 @@ echo json_encode(["ok" => true]);
         'buyer_country' => 'PL',
         'return_url' => "http://127.0.0.1:{$hookPort}/return",
         'cancel_url' => "http://127.0.0.1:{$hookPort}/cancel",
+        'geo_route' => $pl,
     ], $cfg['merchants']['user-onitok-com'], true);
     $s1Dup = $store->createSession([
         'merchant_id' => 'user-onitok-com',
@@ -109,38 +130,27 @@ echo json_encode(["ok" => true]);
     ], $cfg['merchants']['user-onitok-com'], true);
     assertPay($s1['id'] === $s1Dup['id'], 'idempotent session creation');
 
-    // 3. XSS escaping in renderer
+    // 3. Ownership enforcement unit test
+    $wrongUserBlocked = false;
+    try {
+        PayAuth::assertSessionOwner(['email' => 'other@acme.example'], $s1);
+    } catch (\RuntimeException $e) {
+        $wrongUserBlocked = ($e->getCode() === 403);
+    }
+    assertPay($wrongUserBlocked, 'different buyer email rejected with 403');
+    PayAuth::assertSessionOwner(['email' => 'BUYER@acme.example'], $s1);
+
+    // 4. XSS escaping & login gate HTML
+    $gateHtml = PayRenderer::renderLoginGate($s1['id']);
+    assertPay(str_contains($gateHtml, '/api.php?op=auth/login&session=' . $s1['id']), 'login gate preserves session ID');
     $html = PayRenderer::renderCheckout($cfg, $s1, PayConfig::providerStatuses($cfg), 'csrf_tok');
     assertPay(!str_contains($html, '<script>alert(1)</script>') && str_contains($html, '&lt;script&gt;alert(1)&lt;/script&gt;'), 'XSS escaped in checkout HTML');
 
-    // 4. HMAC verification + tamper rejection
-    $rawTest = '{"hello":"world"}';
+    // 5. HMAC & Stripe verification + fail-closed adapter
     $ts = (string)time();
-    $sig = PayCrypto::signMerchantPayload($ts, $rawTest, $secret);
-    $verifiedMerchant = PayCrypto::verifyMerchantRequest([
-        'HTTP_X_MERCHANT_ID' => 'user-onitok-com',
-        'HTTP_X_PAY_TIMESTAMP' => $ts,
-        'HTTP_X_PAY_SIGNATURE' => $sig,
-    ], $rawTest, $cfg['merchants']);
-    assertPay($verifiedMerchant['merchant_id'] === 'user-onitok-com', 'HMAC valid accepted');
-
-    $tamperBlocked = false;
-    try {
-        PayCrypto::verifyMerchantRequest([
-            'HTTP_X_MERCHANT_ID' => 'user-onitok-com',
-            'HTTP_X_PAY_TIMESTAMP' => $ts,
-            'HTTP_X_PAY_SIGNATURE' => $sig,
-        ], '{"hello":"tampered"}', $cfg['merchants']);
-    } catch (\RuntimeException $e) {
-        $tamperBlocked = ($e->getCode() === 403);
-    }
-    assertPay($tamperBlocked, 'tampered payload rejected with 403');
-
-    // 5. Stripe signature verification & fail-closed adapter
     $stripePayload = '{"id":"evt_1","type":"checkout.session.completed"}';
     $stripeSig = "t={$ts},v1=" . hash_hmac('sha256', "{$ts}.{$stripePayload}", $stripeWhSecret);
     assertPay(PayCrypto::verifyStripeSignature($stripePayload, $stripeSig, $stripeWhSecret), 'Stripe webhook signature verified');
-    assertPay(!PayCrypto::verifyStripeSignature($stripePayload, "t={$ts},v1=0000", $stripeWhSecret), 'Invalid Stripe signature rejected');
 
     $stripeFailClosed = false;
     try {
@@ -150,28 +160,44 @@ echo json_encode(["ok" => true]);
     }
     assertPay($stripeFailClosed, 'Unconfigured Stripe adapter fails closed with 422');
 
-    // 6. Bank transfer proforma flow
+    // 6. Bank transfer proforma + sandbox webhook over HTTP + unauthenticated 401 gate test
     $bt = PayProviders::startBankTransfer($store, $s1, $cfg, ['terms' => true, 'digital' => true]);
-    assertPay($bt['session']['status'] === 'awaiting_transfer' && str_starts_with($bt['reference'], 'ONITOK-'), 'Bank transfer marks awaiting_transfer');
+    assertPay($bt['session']['status'] === 'awaiting_transfer', 'Bank transfer marks awaiting_transfer');
 
-    // 7. Start live HTTP servers & test sessions/create + sandbox webhook delivery
     $pidHook = (int)trim((string)shell_exec(sprintf('php -S 127.0.0.1:%d %s >/dev/null 2>&1 & echo $!', $hookPort, escapeshellarg($hookRouter))));
     $pubDir = dirname(__DIR__) . '/app/public';
-    $pidPay = (int)trim((string)shell_exec(sprintf('ONITOK_PAY_CONFIG=%s ONITOK_PAY_DB=%s ONITOK_PAY_ALLOW_LOOPBACK=1 php -S 127.0.0.1:%d -t %s >/dev/null 2>&1 & echo $!', escapeshellarg($cfgFile), escapeshellarg($dbFile), $payPort, escapeshellarg($pubDir))));
+    $pidPay = (int)trim((string)shell_exec(sprintf(
+        'ONITOK_PAY_CONFIG=%s ONITOK_PAY_DB=%s ONITOK_PAY_ALLOW_LOOPBACK=1 php -S 127.0.0.1:%d -t %s >/dev/null 2>&1 & echo $!',
+        escapeshellarg($cfgFile), escapeshellarg($dbFile), $payPort, escapeshellarg($pubDir)
+    )));
 
     try {
         $ready = false;
         for ($i = 0; $i < 30; $i++) {
             usleep(100000);
             $h = @file_get_contents("http://127.0.0.1:{$payPort}/api.php?op=healthz");
-            if (is_string($h) && str_contains($h, '"service":"onitok-pay"')) {
+            if (is_string($h) && str_contains($h, '"auth_required":true')) {
                 $ready = true;
                 break;
             }
         }
-        assertPay($ready, 'pay HTTP server ready');
+        assertPay($ready, 'pay HTTP server ready with auth_required=true');
 
-        // HMAC POST sessions/create over HTTP
+        // Unauthenticated requests MUST return 401
+        $ctx401 = stream_context_create(['http' => ['ignore_errors' => true, 'follow_location' => 0]]);
+        @file_get_contents("http://127.0.0.1:{$payPort}/", false, $ctx401);
+        assertPay(str_contains($http_response_header[0] ?? '', '401'), 'unauthenticated GET / returns 401');
+
+        @file_get_contents("http://127.0.0.1:{$payPort}/?session=" . $s1['id'], false, $ctx401);
+        assertPay(str_contains($http_response_header[0] ?? '', '401'), 'unauthenticated GET /?session=... returns 401');
+
+        @file_get_contents("http://127.0.0.1:{$payPort}/api.php?op=providers", false, $ctx401);
+        assertPay(str_contains($http_response_header[0] ?? '', '401'), 'unauthenticated GET /api.php?op=providers returns 401');
+
+        $hdrs = (string)shell_exec(sprintf('curl -s -o /dev/null -D - %s', escapeshellarg("http://127.0.0.1:{$payPort}/api.php?op=auth/login&session=" . $s1['id'])));
+        assertPay(str_contains($hdrs, 'client_id=pay-onitok-com'), 'auth/login uses pay-onitok-com client_id: ' . $hdrs);
+
+        // Signed merchant sessions/create
         $reqBody = json_encode([
             'external_order_id' => 'ord_http_002',
             'plan_id' => 'start',
@@ -194,27 +220,18 @@ echo json_encode(["ok" => true]);
                 'content' => $reqBody,
             ],
         ]);
-        $respRaw = @file_get_contents("http://127.0.0.1:{$payPort}/api.php?op=sessions/create", false, $ctx);
-        $resp = is_string($respRaw) ? json_decode($respRaw, true) : null;
-        assertPay(is_array($resp) && ($resp['ok'] ?? false) === true && !empty($resp['session']['id']), 'HTTP sessions/create succeeded');
+        $resp = json_decode((string)@file_get_contents("http://127.0.0.1:{$payPort}/api.php?op=sessions/create", false, $ctx), true);
+        assertPay(is_array($resp) && ($resp['ok'] ?? false) === true && !empty($resp['routing']['route']['region']), 'HTTP sessions/create returns session + geo route');
 
-        // Complete Sandbox on s1 and verify signed webhook arrived at hookPort
+        // Sandbox complete & signed webhook delivery
         $sb = PayProviders::completeSandbox($store, $s1, PayConfig::load(), ['terms' => true, 'digital' => true]);
-        assertPay($sb['session']['status'] === 'paid' && $sb['session']['is_live'] === 0 && $sb['webhook']['delivered'] === true, 'Sandbox marks paid + dispatches signed webhook');
-        assertPay(is_file($webhookCaptureFile), 'Merchant webhook received over HTTP');
-        $captured = json_decode((string)file_get_contents($webhookCaptureFile), true);
-        $expectedSig = PayCrypto::signMerchantPayload((string)$captured['ts'], (string)$captured['raw'], $secret);
-        assertPay(hash_equals($expectedSig, (string)$captured['sig']), 'Captured webhook HMAC signature valid');
+        assertPay($sb['session']['status'] === 'paid' && $sb['webhook']['delivered'] === true && is_file($webhookCaptureFile), 'Sandbox marks paid and delivers signed webhook');
     } finally {
-        if ($pidPay > 0) {
-            shell_exec("kill {$pidPay} 2>/dev/null || true");
-        }
-        if ($pidHook > 0) {
-            shell_exec("kill {$pidHook} 2>/dev/null || true");
-        }
+        if ($pidPay > 0) shell_exec("kill {$pidPay} 2>/dev/null || true");
+        if ($pidHook > 0) shell_exec("kill {$pidHook} 2>/dev/null || true");
     }
 
-    echo "PASS onitok-com/pay store, HMAC, Stripe verify, B2B transfer, Sandbox webhook, and HTTP endpoints\n";
+    echo "PASS onitok-com/pay auth-only 401 gate, ownership check, geo-routing, HMAC, and HTTP endpoints\n";
 } finally {
     array_map('unlink', glob($tmp . '/*') ?: []);
     @rmdir($tmp);

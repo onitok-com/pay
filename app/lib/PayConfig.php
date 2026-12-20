@@ -28,11 +28,25 @@ final class PayConfig
 
         $providers = is_array($loaded['providers'] ?? null) ? $loaded['providers'] : [];
         $seller = is_array($loaded['seller'] ?? null) ? $loaded['seller'] : [];
+        $pa = is_array($loaded['personauth'] ?? null) ? $loaded['personauth'] : [];
+        $router = is_array($loaded['router'] ?? null) ? $loaded['router'] : [];
+        $envRouterUrl = getenv('ONITOK_PAY_ROUTER_URL');
+        $envRouterSecret = getenv('ONITOK_PAY_ROUTER_SECRET');
 
         return [
             'base_url' => rtrim((string)($loaded['base_url'] ?? 'https://pay.onitok.com'), '/'),
             'db_path' => $dbPath,
             'allow_loopback_urls' => (bool)($loaded['allow_loopback_urls'] ?? (getenv('ONITOK_PAY_ALLOW_LOOPBACK') === '1')),
+            'personauth' => [
+                'issuer' => rtrim((string)($pa['issuer'] ?? 'https://personauth.com'), '/'),
+                'client_id' => (string)($pa['client_id'] ?? 'pay-onitok-com'),
+                'redirect_uri' => (string)($pa['redirect_uri'] ?? 'https://pay.onitok.com/auth-callback.php'),
+            ],
+            'router' => [
+                'api_url' => rtrim((is_string($envRouterUrl) && $envRouterUrl !== '') ? $envRouterUrl : (string)($router['api_url'] ?? 'https://api.prototypowanie.pl'), '/'),
+                'channel_id' => (string)($router['channel_id'] ?? 'pay-onitok-com'),
+                'channel_secret' => (is_string($envRouterSecret) && $envRouterSecret !== '') ? $envRouterSecret : (string)($router['channel_secret'] ?? ''),
+            ],
             'seller' => [
                 'name' => (string)($seller['name'] ?? 'Softreck / Prototypowanie'),
                 'email' => (string)($seller['email'] ?? 'info@prototypowanie.pl'),
@@ -65,11 +79,11 @@ final class PayConfig
         return [
             [
                 'id' => 'stripe',
-                'label' => 'Stripe (Karta / Apple Pay / Google Pay)',
+                'label' => 'Stripe (Karta / Apple Pay / Google Pay / Subskrypcje)',
                 'configured' => $stripeReady,
                 'enabled' => $stripeReady,
                 'mode' => $stripeReady && str_starts_with((string)$p['stripe']['secret_key'], 'sk_live_') ? 'live' : 'unconfigured',
-                'description' => $stripeReady ? 'Płatność natychmiastowa online przez Stripe Checkout.' : 'Oczekuje na klucze STRIPE w pay.config.php.',
+                'description' => $stripeReady ? 'Płatność natychmiastowa online przez Stripe Checkout.' : 'Oczekuje na klucze STRIPE w pay.config.php lub api.prototypowanie.pl.',
             ],
             [
                 'id' => 'przelewy24',
@@ -77,7 +91,7 @@ final class PayConfig
                 'configured' => $p24Ready,
                 'enabled' => $p24Ready,
                 'mode' => $p24Ready ? (!empty($p['przelewy24']['sandbox']) ? 'sandbox' : 'live') : 'unconfigured',
-                'description' => $p24Ready ? 'BLIK oraz szybkie przelewy bankowe PL.' : 'Oczekuje na dane POS/CRC Przelewy24 w pay.config.php.',
+                'description' => $p24Ready ? 'BLIK oraz szybkie przelewy bankowe PL.' : 'Oczekuje na dane POS/CRC Przelewy24.',
             ],
             [
                 'id' => 'payu',
@@ -85,7 +99,7 @@ final class PayConfig
                 'configured' => $payuReady,
                 'enabled' => $payuReady,
                 'mode' => $payuReady ? (!empty($p['payu']['sandbox']) ? 'sandbox' : 'live') : 'unconfigured',
-                'description' => $payuReady ? 'Bramka PayU REST API v2.1.' : 'Oczekuje na klucze PayU OAuth w pay.config.php.',
+                'description' => $payuReady ? 'Bramka PayU REST API v2.1.' : 'Oczekuje na klucze PayU OAuth.',
             ],
             [
                 'id' => 'tpay',
@@ -93,7 +107,7 @@ final class PayConfig
                 'configured' => $tpayReady,
                 'enabled' => $tpayReady,
                 'mode' => $tpayReady ? (!empty($p['tpay']['sandbox']) ? 'sandbox' : 'live') : 'unconfigured',
-                'description' => $tpayReady ? 'Bramka Tpay Open API.' : 'Oczekuje na dane Tpay w pay.config.php.',
+                'description' => $tpayReady ? 'Bramka Tpay Open API.' : 'Oczekuje na dane Tpay.',
             ],
             [
                 'id' => 'bank_transfer',

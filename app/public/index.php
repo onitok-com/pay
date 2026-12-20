@@ -7,9 +7,13 @@ $libDir = getenv('ONITOK_PAY_LIB_DIR') ?: (is_dir(dirname(__DIR__) . '/onitok-pa
     : dirname(__DIR__) . '/lib');
 
 require_once $libDir . '/PayConfig.php';
+require_once $libDir . '/PayAuth.php';
+require_once $libDir . '/PayCrypto.php';
+require_once $libDir . '/PayRouterClient.php';
 require_once $libDir . '/PayStore.php';
 require_once $libDir . '/PayRenderer.php';
 
+use Onitok\Pay\PayAuth;
 use Onitok\Pay\PayConfig;
 use Onitok\Pay\PayRenderer;
 use Onitok\Pay\PayStore;
@@ -20,39 +24,34 @@ header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 header('X-Frame-Options: DENY');
 
-$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-if (session_status() !== PHP_SESSION_ACTIVE) {
-    session_name('onitok_pay_sid');
-    session_set_cookie_params([
-        'lifetime' => 3600,
-        'path' => '/',
-        'secure' => $https,
-        'httponly' => true,
-        'samesite' => 'Lax',
-    ]);
-    session_start();
-}
-if (empty($_SESSION['pay_csrf']) || !is_string($_SESSION['pay_csrf'])) {
-    $_SESSION['pay_csrf'] = bin2hex(random_bytes(24));
-}
-
 try {
     $cfg = PayConfig::load();
-    $statuses = PayConfig::providerStatuses($cfg);
     $sid = trim((string)($_GET['session'] ?? ''));
+    $actor = PayAuth::actor($cfg);
+    if ($actor === null) {
+        http_response_code(401);
+        echo PayRenderer::renderLoginGate($sid);
+        exit;
+    }
+
+    $statuses = PayConfig::providerStatuses($cfg);
+    $store = new PayStore((string)$cfg['db_path']);
+    $csrf = PayAuth::csrfToken();
+
     if ($sid !== '') {
-        $store = new PayStore((string)$cfg['db_path']);
         $session = $store->getSession($sid);
         if ($session === null) {
             http_response_code(404);
             echo '<!doctype html><html lang="pl"><meta charset="utf-8"><title>404</title><p>Nie znaleziono sesji płatności.</p><p><a href="/">Portal płatności</a></p></html>';
             exit;
         }
-        echo PayRenderer::renderCheckout($cfg, $session, $statuses, (string)$_SESSION['pay_csrf']);
+        PayAuth::assertSessionOwner($actor, $session);
+        echo PayRenderer::renderCheckout($cfg, $session, $statuses, $csrf, $actor);
         exit;
     }
-    echo PayRenderer::renderOverview($cfg, $statuses);
+
+    $mySessions = $store->listSessionsByEmail((string)$actor['email']);
+    echo PayRenderer::renderOverview($cfg, $statuses, $actor, $mySessions, $csrf);
 } catch (\Throwable $e) {
     $code = $e->getCode();
     http_response_code((is_int($code) && $code >= 400 && $code < 600) ? $code : 500);

@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS checkout_sessions (
     webhook_url TEXT NOT NULL,
     receipt_sha256 TEXT NOT NULL DEFAULT '',
     consents_json TEXT NOT NULL DEFAULT '{}',
+    mode TEXT NOT NULL DEFAULT 'payment',
+    billing_interval TEXT NOT NULL DEFAULT 'one_time',
+    router_intent_id TEXT NOT NULL DEFAULT '',
+    geo_route_json TEXT NOT NULL DEFAULT '{}',
     expires_at INTEGER NOT NULL,
     paid_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -94,6 +98,18 @@ CREATE TABLE IF NOT EXISTS outbox_deliveries (
     FOREIGN KEY (session_id) REFERENCES checkout_sessions(id)
 );
 SQL);
+        $cols = $this->pdo->query('PRAGMA table_info(checkout_sessions)')->fetchAll();
+        $existing = array_column($cols, 'name');
+        foreach ([
+            'mode' => "TEXT NOT NULL DEFAULT 'payment'",
+            'billing_interval' => "TEXT NOT NULL DEFAULT 'one_time'",
+            'router_intent_id' => "TEXT NOT NULL DEFAULT ''",
+            'geo_route_json' => "TEXT NOT NULL DEFAULT '{}'",
+        ] as $col => $def) {
+            if (!in_array($col, $existing, true)) {
+                $this->pdo->exec("ALTER TABLE checkout_sessions ADD COLUMN {$col} {$def}");
+            }
+        }
     }
 
     public static function validateUrlHost(string $url, array $allowedHosts, bool $allowLoopback): bool
@@ -164,17 +180,28 @@ SQL);
         $id = 'pay_' . bin2hex(random_bytes(14));
         $now = gmdate('c');
         $expiresAt = time() + 3600;
+        $rawMode = (string)($input['mode'] ?? 'payment');
+        $mode = in_array($rawMode, ['payment', 'subscription'], true) ? $rawMode : 'payment';
+        $rawInterval = (string)($input['billing_interval'] ?? ($mode === 'subscription' ? 'month' : 'one_time'));
+        $interval = in_array($rawInterval, ['one_time', 'month', 'year'], true)
+            ? $rawInterval
+            : ($mode === 'subscription' ? 'month' : 'one_time');
+        $routerIntentId = trim((string)($input['router_intent_id'] ?? ''));
+        $geoRouteJson = is_array($input['geo_route'] ?? null)
+            ? (json_encode($input['geo_route'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '{}')
+            : '{}';
+
         $stmt = $this->pdo->prepare(<<<SQL
 INSERT INTO checkout_sessions (
     id, merchant_id, external_order_id, plan_id, plan_name, tenant_slug,
     currency, amount_minor, vat_minor, gross_minor,
     buyer_email, buyer_name, buyer_nip, buyer_address, buyer_country,
-    status, return_url, cancel_url, webhook_url, expires_at, created_at, updated_at
+    status, return_url, cancel_url, webhook_url, mode, billing_interval, router_intent_id, geo_route_json, expires_at, created_at, updated_at
 ) VALUES (
     :id, :merchant_id, :external_order_id, :plan_id, :plan_name, :tenant_slug,
     :currency, :amount_minor, :vat_minor, :gross_minor,
     :buyer_email, :buyer_name, :buyer_nip, :buyer_address, :buyer_country,
-    'open', :return_url, :cancel_url, :webhook_url, :expires_at, :created_at, :updated_at
+    'open', :return_url, :cancel_url, :webhook_url, :mode, :ival, :riid, :rjson, :expires_at, :created_at, :updated_at
 )
 SQL);
         $stmt->execute([
@@ -196,12 +223,23 @@ SQL);
             ':return_url' => $returnUrl,
             ':cancel_url' => $cancelUrl,
             ':webhook_url' => $webhookUrl,
+            ':mode' => $mode,
+            ':ival' => $interval,
+            ':riid' => $routerIntentId,
+            ':rjson' => $geoRouteJson,
             ':expires_at' => $expiresAt,
             ':created_at' => $now,
             ':updated_at' => $now,
         ]);
 
         return $this->getSession($id) ?? throw new RuntimeException('Nie udało się odczytać sesji płatności.', 500);
+    }
+
+    public function listSessionsByEmail(string $email): array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM checkout_sessions WHERE lower(buyer_email) = lower(:email) ORDER BY created_at DESC LIMIT 50');
+        $stmt->execute([':email' => strtolower(trim($email))]);
+        return $stmt->fetchAll() ?: [];
     }
 
     public function findByExternalOrder(string $merchantId, string $externalOrderId): ?array

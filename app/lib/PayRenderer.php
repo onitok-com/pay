@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Onitok\Pay;
 
 /**
- * HTML renderer for the dedicated Payment Portal (pay.onitok.com).
+ * Auth-gated HTML renderer for the dedicated Payment Portal (pay.onitok.com).
  */
 final class PayRenderer
 {
@@ -19,7 +19,29 @@ final class PayRenderer
         return number_format($minor / 100, 2, ',', ' ') . ' ' . $currency;
     }
 
-    public static function renderOverview(array $cfg, array $statuses): string
+    public static function renderLoginGate(string $sessionId = ''): string
+    {
+        $loginUrl = '/api.php?op=auth/login' . ($sessionId !== '' ? '&session=' . rawurlencode($sessionId) : '');
+        $note = $sessionId !== ''
+            ? 'Zaloguj się przez PersonAuth kontem użytym przy składaniu zamówienia, aby otworzyć bezpieczny checkout.'
+            : 'Portal płatności jest dostępny wyłącznie dla zalogowanych użytkowników PersonAuth (OTP e-mail + PKCE).';
+        return self::shell(
+            'Onitok Pay — Wymagane logowanie',
+            <<<HTML
+    <div class="card" style="max-width:580px;margin:20px auto;">
+      <div class="pill">PersonAuth Required &bull; HTTP 401 &bull; Tylko dla zalogowanych</div>
+      <h1>Logowanie do bramki płatności</h1>
+      <p class="sub">{$note}</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="{$loginUrl}">Zaloguj się przez PersonAuth (OTP e-mail) &rarr;</a>
+        <a class="btn btn-ghost" href="https://user.onitok.com/">Panel klienta (user.onitok.com)</a>
+      </div>
+    </div>
+HTML
+        );
+    }
+
+    public static function renderOverview(array $cfg, array $statuses, array $actor, array $mySessions, string $csrf): string
     {
         $rows = '';
         foreach ($statuses as $st) {
@@ -35,26 +57,51 @@ final class PayRenderer
                 . '<td>' . self::h((string)$st['description']) . '</td>'
                 . '</tr>';
         }
-        $sellerName = self::h((string)$cfg['seller']['name']);
-        $sellerEmail = self::h((string)$cfg['seller']['email']);
+        $sessRows = '';
+        foreach ($mySessions as $s) {
+            $sid = self::h((string)$s['id']);
+            $pname = self::h((string)$s['plan_name']);
+            $gross = self::h(self::money((int)$s['gross_minor'], (string)$s['currency']));
+            $st = self::h((string)$s['status']);
+            $sessRows .= "<tr><td class=\"mono\">{$sid}</td><td>{$pname}</td><td>{$gross}</td><td><span class=\"badge info\">{$st}</span></td><td><a class=\"btn btn-ghost\" style=\"padding:5px 10px;font-size:0.82rem;\" href=\"/?session={$sid}\">Otwórz</a></td></tr>";
+        }
+        if ($sessRows === '') {
+            $sessRows = '<tr><td colspan="5" style="color:var(--muted);">Brak sesji płatności dla tego konta. Wybierz pakiet na <a href="https://user.onitok.com/">user.onitok.com</a>.</td></tr>';
+        }
+        $email = self::h((string)$actor['email']);
+        $routerUrl = self::h((string)($cfg['router']['api_url'] ?? 'https://api.prototypowanie.pl'));
+        $plPreview = PayRouterClient::localGeoFallback('PL', 'payment', 'PLN');
+        $euPreview = PayRouterClient::localGeoFallback('DE', 'subscription', 'EUR', 'DE123456789');
+        $plOrder = self::h(implode(' → ', (array)$plPreview['provider_order']));
+        $euOrder = self::h(implode(' → ', (array)$euPreview['provider_order']));
 
         return self::shell(
             'Onitok Pay — Portal płatności B2B & Checkout',
             <<<HTML
     <div class="hero-box">
-      <div class="pill">Nezależny Portal Płatności &bull; HMAC-SHA256 &bull; Raw-Body Webhooks</div>
-      <h1>Bezpieczne rozliczenia zamówień <span class="acc">Onitok</span></h1>
-      <p class="lead">Dedykowany host płatności (<span class="mono">pay.onitok.com</span>) odseparowany od witryny ofertowej i panelu klienta, zgodnie z <span class="mono">wellmanifest/saas-lifecycle</span>.</p>
+      <div class="pill">Zalogowany: {$email} &bull; Geo-Router: {$routerUrl}</div>
+      <h1>Twoje płatności w <span class="acc">Onitok Pay</span></h1>
+      <p class="lead">Kanał płatności dostępny wyłącznie dla zalogowanych użytkowników. Zlecenia przekazywane są do centralnego API <span class="mono">{$routerUrl}</span> (geo-routing dostawców wg lokalizacji).</p>
       <div class="actions">
-        <a class="btn btn-primary" href="https://user.onitok.com/">Przejdź do Panelu Klienta (user.onitok.com) &rarr;</a>
-        <a class="btn btn-ghost" href="https://onitok.com/#pakiety">Zobacz ofertę onitok.com</a>
+        <a class="btn btn-primary" href="https://user.onitok.com/">Nowe zamówienie w user.onitok.com &rarr;</a>
         <a class="btn btn-ghost" href="/api.php?op=openapi">OpenAPI 3.1</a>
+        <button id="logoutBtn" class="btn btn-ghost" type="button">Wyloguj</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:20px;">
+      <h2>Moje sesje płatności</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Sesja</th><th>Pakiet</th><th>Kwota brutto</th><th>Status</th><th>Akcja</th></tr></thead>
+          <tbody>{$sessRows}</tbody>
+        </table>
       </div>
     </div>
 
     <div class="card">
-      <h2>Status operatorów płatności i kanałów rozliczeń</h2>
-      <p class="sub">Sprzedawca: <strong>{$sellerName}</strong> (<a href="mailto:{$sellerEmail}">{$sellerEmail}</a>). Bramki płatności działają w trybie fail-closed: nieprocesujące bez wpisanych kluczy w prywatnej konfiguracji serwera.</p>
+      <h2>Geo-Routing operatorów i status bramek</h2>
+      <p class="sub">PL (prototypowanie.pl, 23% VAT): <span class="mono">{$plOrder}</span> &bull; EU (VAT-UE 0%): <span class="mono">{$euOrder}</span></p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Kanał płatności</th><th>Status</th><th>Opis</th></tr></thead>
@@ -62,11 +109,17 @@ final class PayRenderer
         </table>
       </div>
     </div>
+    <script>
+      document.getElementById('logoutBtn')?.addEventListener('click', async function () {
+        await fetch('/api.php?op=auth/logout', { method: 'POST', headers: { 'X-Onitok-Pay': '1', 'X-CSRF': '{$csrf}' } });
+        window.location.href = '/';
+      });
+    </script>
 HTML
         );
     }
 
-    public static function renderCheckout(array $cfg, array $session, array $statuses, string $csrf): string
+    public static function renderCheckout(array $cfg, array $session, array $statuses, string $csrf, ?array $actor = null): string
     {
         $sid = self::h((string)$session['id']);
         $extOrder = self::h((string)$session['external_order_id']);
@@ -87,6 +140,11 @@ HTML
         $iban = trim((string)($bankCfg['iban'] ?? ''));
         $bankName = trim((string)($bankCfg['bank_name'] ?? ''));
         $recipient = trim((string)($bankCfg['recipient'] ?? (string)$cfg['seller']['name']));
+        $geo = json_decode((string)($session['geo_route_json'] ?? '{}'), true);
+        if (!is_array($geo) || empty($geo['region'])) {
+            $geo = PayRouterClient::localGeoFallback($buyerCountry ?: 'PL', (string)($session['mode'] ?? 'payment'), $currency, $buyerNip);
+        }
+        $geoSummary = self::h(($geo['region'] ?? 'PL') . ' • ' . ($geo['billing_entity']['legal_name'] ?? 'prototypowanie.pl') . ' • ' . implode(' → ', (array)($geo['provider_order'] ?? [])));
 
         if ($status === 'paid') {
             $isLive = ((int)$session['is_live']) === 1;
@@ -104,6 +162,7 @@ HTML
       <div class="summary-grid">
         <div><span>Nabywca</span><strong>{$buyerName}</strong></div>
         <div><span>Kwota brutto</span><strong>{$grossStr}</strong></div>
+        <div><span>Geo-Routing</span><strong class="mono">{$geoSummary}</strong></div>
         <div><span>Skrót potwierdzenia SHA-256</span><strong class="mono">{$sha}</strong></div>
       </div>
       <div class="actions" style="margin-top:24px;">
@@ -179,6 +238,7 @@ HTML;
           <div><span>E-mail</span><strong>{$buyerEmail}</strong></div>
           {$nipRow}
           <div><span>Kraj rozliczeniowy</span><strong>{$buyerCountry}</strong></div>
+          <div><span>Geo-Router (api.prototypowanie.pl)</span><strong class="mono">{$geoSummary}</strong></div>
           <div><span>Kwota netto</span><strong>{$netStr}</strong></div>
           <div><span>VAT</span><strong>{$vatStr}</strong></div>
           <div class="total"><span>Do zapłaty brutto</span><strong>{$grossStr}</strong></div>
@@ -338,7 +398,7 @@ HTML;
   <main><div class="wrap">{$body}</div></main>
   <footer>
     <div class="wrap">
-      pay.onitok.com &bull; Portal płatności B2B &bull;
+      pay.onitok.com &bull; Portal płatności B2B (tylko dla zalogowanych) &bull;
       <a href="https://onitok.com/legal/terms.html">Regulamin</a> &bull;
       <a href="https://onitok.com/legal/privacy.html">RODO</a>
     </div>
