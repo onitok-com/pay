@@ -39,14 +39,32 @@ try {
 
     $hookRouter = $tmp . '/hook_receiver.php';
     file_put_contents($hookRouter, '<?php
+$uri = $_SERVER["REQUEST_URI"] ?? "";
 $raw = (string)file_get_contents("php://input");
+header("Content-Type: application/json");
+if (str_contains($uri, "op=company/lookup")) {
+    $ts = $_SERVER["HTTP_X_ROUTER_TIMESTAMP"] ?? "";
+    $sig = $_SERVER["HTTP_X_ROUTER_SIGNATURE"] ?? "";
+    $cid = $_SERVER["HTTP_X_CHANNEL_ID"] ?? "";
+    $expected = hash_hmac("sha256", $ts . "." . $raw, ' . var_export($routerSecret, true) . ');
+    if ($cid !== "pay-onitok-com" || !hash_equals($expected, $sig)) {
+        http_response_code(403);
+        echo json_encode(["ok" => false, "error" => "bad router sig"]);
+        exit;
+    }
+    echo json_encode(["ok" => true, "company" => [
+        "found" => true, "valid" => true, "source" => "mf-wykaz-vat",
+        "country" => "PL", "nip" => "5252344078", "vat_id" => "PL5252344078",
+        "name" => "GOOGLE POLAND SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ", "address" => "WARSZAWA",
+    ]]);
+    exit;
+}
 file_put_contents(' . var_export($webhookCaptureFile, true) . ', json_encode([
     "ts" => $_SERVER["HTTP_X_ONITOK_PAY_TIMESTAMP"] ?? "",
     "sig" => $_SERVER["HTTP_X_ONITOK_PAY_SIGNATURE"] ?? "",
     "ev" => $_SERVER["HTTP_X_ONITOK_PAY_EVENT"] ?? "",
     "raw" => $raw,
 ]));
-header("Content-Type: application/json");
 echo json_encode(["ok" => true]);
 ');
 
@@ -194,6 +212,12 @@ echo json_encode(["ok" => true]);
         @file_get_contents("http://127.0.0.1:{$payPort}/api.php?op=providers", false, $ctx401);
         assertPay(str_contains($http_response_header[0] ?? '', '401'), 'unauthenticated GET /api.php?op=providers returns 401');
 
+        @file_get_contents("http://127.0.0.1:{$payPort}/api.php?op=company/lookup&nip=5252344078", false, $ctx401);
+        assertPay(str_contains($http_response_header[0] ?? '', '401'), 'unauthenticated GET /api.php?op=company/lookup returns 401');
+
+        $oa = json_decode((string)@file_get_contents("http://127.0.0.1:{$payPort}/api.php?op=openapi"), true);
+        assertPay(is_array($oa) && isset($oa['paths']['/api.php?op=company/lookup']), 'openapi lists /api.php?op=company/lookup');
+
         $hdrs = (string)shell_exec(sprintf('curl -s -o /dev/null -D - %s', escapeshellarg("http://127.0.0.1:{$payPort}/api.php?op=auth/login&session=" . $s1['id'])));
         assertPay(str_contains($hdrs, 'client_id=pay-onitok-com'), 'auth/login uses pay-onitok-com client_id: ' . $hdrs);
 
@@ -226,6 +250,16 @@ echo json_encode(["ok" => true]);
         // Sandbox complete & signed webhook delivery
         $sb = PayProviders::completeSandbox($store, $s1, PayConfig::load(), ['terms' => true, 'digital' => true]);
         assertPay($sb['session']['status'] === 'paid' && $sb['webhook']['delivered'] === true && is_file($webhookCaptureFile), 'Sandbox marks paid and delivers signed webhook');
+
+        // Signed PayRouterClient::lookupCompany against loopback mock router
+        $cfgWithRouter = PayConfig::load();
+        $cfgWithRouter['router'] = [
+            'api_url' => "http://127.0.0.1:{$hookPort}",
+            'channel_id' => 'pay-onitok-com',
+            'channel_secret' => $routerSecret,
+        ];
+        $comp = PayRouterClient::lookupCompany($cfgWithRouter, '5252344078', 'PL');
+        assertPay(($comp['ok'] ?? false) === true && ($comp['company']['nip'] ?? '') === '5252344078', 'PayRouterClient::lookupCompany works via signed HMAC router');
     } finally {
         if ($pidPay > 0) shell_exec("kill {$pidPay} 2>/dev/null || true");
         if ($pidHook > 0) shell_exec("kill {$pidHook} 2>/dev/null || true");

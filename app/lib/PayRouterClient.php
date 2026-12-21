@@ -102,6 +102,7 @@ final class PayRouterClient
                         CURLOPT_CONNECTTIMEOUT => 3,
                         CURLOPT_TIMEOUT => 5,
                         CURLOPT_PROTOCOLS => $isLoop ? (CURLPROTO_HTTP | CURLPROTO_HTTPS) : CURLPROTO_HTTPS,
+                        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                         CURLOPT_SSL_VERIFYHOST => $isLoop ? 0 : 2,
                         CURLOPT_SSL_VERIFYPEER => !$isLoop,
                         CURLOPT_HTTPHEADER => [
@@ -131,5 +132,62 @@ final class PayRouterClient
             'route' => self::localGeoFallback($cc, $mode, $curr, $vatId),
             'intent' => null,
         ];
+    }
+
+    public static function lookupCompany(array $cfg, string $nip, string $country = 'PL'): array
+    {
+        $router = $cfg['router'] ?? [];
+        $apiUrl = rtrim((string)($router['api_url'] ?? ''), '/');
+        $channelId = (string)($router['channel_id'] ?? 'pay-onitok-com');
+        $secret = (string)($router['channel_secret'] ?? '');
+        if ($apiUrl === '' || $secret === '' || !extension_loaded('curl')) {
+            throw new \RuntimeException('Brak skonfigurowanego połączenia z centralnym routerem api.prototypowanie.pl.', 503);
+        }
+        $target = $apiUrl . '/api.php?op=company/lookup';
+        $parts = parse_url($target);
+        $host = strtolower((string)($parts['host'] ?? ''));
+        $isLoop = in_array($host, ['127.0.0.1', 'localhost', '::1'], true);
+        if (!$isLoop && ($parts['scheme'] ?? '') !== 'https') {
+            throw new \RuntimeException('Wymagany adres HTTPS routera firm.', 503);
+        }
+        $body = json_encode([
+            'nip' => trim($nip),
+            'country' => strtoupper(trim($country)) ?: 'PL',
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '{}';
+        $ts = (string)time();
+        $sig = PayCrypto::signMerchantPayload($ts, $body, $secret);
+        $ch = curl_init($target);
+        if ($ch === false) {
+            throw new \RuntimeException('Nie można zainicjalizować zapytania cURL.', 503);
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_TIMEOUT => 7,
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            CURLOPT_PROTOCOLS => $isLoop ? (CURLPROTO_HTTP | CURLPROTO_HTTPS) : CURLPROTO_HTTPS,
+            CURLOPT_SSL_VERIFYHOST => $isLoop ? 0 : 2,
+            CURLOPT_SSL_VERIFYPEER => !$isLoop,
+            CURLOPT_HTTPHEADER => [
+                'Content-Type: application/json; charset=utf-8',
+                'Accept: application/json',
+                'X-Channel-Id: ' . $channelId,
+                'X-Router-Timestamp: ' . $ts,
+                'X-Router-Signature: ' . $sig,
+            ],
+        ]);
+        $resp = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        $decoded = is_string($resp) ? json_decode($resp, true) : null;
+        if ($code >= 200 && $code < 300 && is_array($decoded) && !empty($decoded['ok'])) {
+            return $decoded;
+        }
+        $err = (is_array($decoded) && !empty($decoded['error']))
+            ? (string)$decoded['error']
+            : ('Błąd wyszukiwania danych firmy (HTTP ' . $code . ').');
+        throw new \RuntimeException($err, ($code >= 400 && $code < 600) ? $code : 502);
     }
 }

@@ -79,6 +79,7 @@ try {
                 '/api.php?op=auth/login' => ['get' => ['summary' => 'Logowanie PersonAuth OIDC+PKCE']],
                 '/api.php?op=providers' => ['get' => ['summary' => 'Gotowość operatorów płatności (wymaga logowania)']],
                 '/api.php?op=my-sessions' => ['get' => ['summary' => 'Sesje płatności zalogowanego użytkownika']],
+                '/api.php?op=company/lookup' => ['post' => ['summary' => 'Wyszukiwanie firmy NIP/VAT-UE przez api.prototypowanie.pl (wymaga logowania)']],
                 '/api.php?op=route' => ['post' => ['summary' => 'Geo-routing przez api.prototypowanie.pl (wymaga logowania)']],
                 '/api.php?op=sessions/create' => ['post' => ['summary' => 'Utwórz sesję płatności (HMAC)']],
                 '/api.php?op=sessions/status' => ['get' => ['summary' => 'Status sesji płatności (HMAC)']],
@@ -191,6 +192,20 @@ try {
 
     if ($op === 'providers' && $method === 'GET') {
         $sendJson(200, ['ok' => true, 'providers' => PayConfig::providerStatuses($cfg)]);
+    }
+
+    if ($op === 'company/lookup') {
+        $body = [];
+        if ($method === 'POST') {
+            $raw = (string)file_get_contents('php://input', false, null, 0, 8192);
+            $decoded = json_decode($raw, true);
+            $body = is_array($decoded) ? $decoded : [];
+        } elseif ($method !== 'GET') {
+            $sendJson(405, ['ok' => false, 'error' => 'Wymagana metoda GET lub POST.']);
+        }
+        $nip = trim((string)($body['nip'] ?? $body['vat'] ?? $_GET['nip'] ?? $_GET['vat'] ?? ''));
+        $country = trim((string)($body['country'] ?? $_GET['country'] ?? 'PL'));
+        $sendJson(200, PayRouterClient::lookupCompany($cfg, $nip, $country));
     }
 
     if ($op === 'my-sessions' && $method === 'GET') {
