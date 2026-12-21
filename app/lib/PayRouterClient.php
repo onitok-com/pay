@@ -190,4 +190,55 @@ final class PayRouterClient
             : ('Błąd wyszukiwania danych firmy (HTTP ' . $code . ').');
         throw new \RuntimeException($err, ($code >= 400 && $code < 600) ? $code : 502);
     }
+
+    public static function defaultPlans(): array
+    {
+        return [
+            ['id' => 'start', 'name' => 'Onitok Start (VM / Docker)', 'mode' => 'payment', 'interval' => 'one_time', 'net_minor' => 490000, 'currency' => 'PLN'],
+            ['id' => 'local-box', 'name' => 'Onitok Local Box (Appliance)', 'mode' => 'payment', 'interval' => 'one_time', 'net_minor' => 890000, 'currency' => 'PLN'],
+            ['id' => 'autonomous-pro', 'name' => 'Onitok Autonomous Pro', 'mode' => 'payment', 'interval' => 'one_time', 'net_minor' => 1690000, 'currency' => 'PLN'],
+            ['id' => 'start-support', 'name' => 'Onitok Start — Wsparcie i aktualizacje', 'mode' => 'subscription', 'interval' => 'year', 'net_minor' => 240000, 'currency' => 'PLN'],
+        ];
+    }
+
+    public static function fetchLivePlans(array $cfg): array
+    {
+        $router = is_array($cfg['router'] ?? null) ? $cfg['router'] : [];
+        $apiUrl = rtrim((string)($router['api_url'] ?? 'https://api.prototypowanie.pl'), '/');
+        $channelId = trim((string)($router['channel_id'] ?? 'pay-onitok-com')) ?: 'pay-onitok-com';
+        if ($apiUrl !== '' && extension_loaded('curl')) {
+            $target = $apiUrl . '/api.php?op=offers/channel&channel=' . rawurlencode($channelId);
+            $parts = parse_url($target);
+            $host = strtolower((string)($parts['host'] ?? ''));
+            $isLoop = in_array($host, ['127.0.0.1', 'localhost', '::1'], true);
+            $allowLoop = !empty($cfg['allow_loopback_urls']) || getenv('ONITOK_PAY_ALLOW_LOOPBACK') === '1';
+            if (($isLoop && $allowLoop) || ($parts['scheme'] ?? '') === 'https') {
+                $ch = curl_init($target);
+                if ($ch !== false) {
+                    curl_setopt_array($ch, [
+                        CURLOPT_RETURNTRANSFER => true,
+                        CURLOPT_CONNECTTIMEOUT => 2,
+                        CURLOPT_TIMEOUT => 3,
+                        CURLOPT_PROTOCOLS => $isLoop ? (CURLPROTO_HTTP | CURLPROTO_HTTPS) : CURLPROTO_HTTPS,
+                        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+                        CURLOPT_SSL_VERIFYHOST => $isLoop ? 0 : 2,
+                        CURLOPT_SSL_VERIFYPEER => !$isLoop,
+                        CURLOPT_HTTPHEADER => ['Accept: application/json'],
+                    ]);
+                    $resp = curl_exec($ch);
+                    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+                    curl_close($ch);
+                    $decoded = is_string($resp) ? json_decode($resp, true) : null;
+                    $livePlans = is_array($decoded['channel']['plans'] ?? null) ? $decoded['channel']['plans'] : [];
+                    if ($code === 200 && is_array($decoded) && !empty($decoded['ok']) && $livePlans !== []) {
+                        $sha = (string)($decoded['channel']['plans_sha256'] ?? hash('sha256', json_encode($livePlans, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '[]'));
+                        return ['source' => 'api.prototypowanie.pl', 'plans' => $livePlans, 'plans_sha256' => $sha];
+                    }
+                }
+            }
+        }
+        $fallback = self::defaultPlans();
+        $sha = hash('sha256', json_encode($fallback, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '[]');
+        return ['source' => 'local-fallback', 'plans' => $fallback, 'plans_sha256' => $sha];
+    }
 }

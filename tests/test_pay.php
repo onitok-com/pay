@@ -26,6 +26,16 @@ function assertPay(bool $cond, string $msg): void
     }
 }
 
+function pickFreePortPay(): int
+{
+    $sock = @stream_socket_server('tcp://127.0.0.1:0');
+    assertPay($sock !== false, 'allocated ephemeral loopback port');
+    $name = stream_socket_get_name($sock, false);
+    fclose($sock);
+    $parts = explode(':', (string)$name);
+    return (int)end($parts);
+}
+
 $tmp = sys_get_temp_dir() . '/onitok-pay-test-' . bin2hex(random_bytes(4));
 mkdir($tmp, 0700, true);
 
@@ -68,8 +78,8 @@ file_put_contents(' . var_export($webhookCaptureFile, true) . ', json_encode([
 echo json_encode(["ok" => true]);
 ');
 
-    $hookPort = 18993;
-    $payPort = 18994;
+    $hookPort = pickFreePortPay();
+    $payPort = pickFreePortPay();
 
     file_put_contents($cfgFile, "<?php\nreturn " . var_export([
         'base_url' => "http://127.0.0.1:{$payPort}",
@@ -206,6 +216,10 @@ echo json_encode(["ok" => true]);
         @file_get_contents("http://127.0.0.1:{$payPort}/", false, $ctx401);
         assertPay(str_contains($http_response_header[0] ?? '', '401'), 'unauthenticated GET / returns 401');
 
+        $catRaw = (string)@file_get_contents("http://127.0.0.1:{$payPort}/api.php?op=catalog", false, $ctx401);
+        $catData = json_decode($catRaw, true);
+        assertPay(str_contains($http_response_header[0] ?? '', '200') && ($catData['ok'] ?? false) === true && count($catData['plans'] ?? []) >= 1, 'public GET /api.php?op=catalog returns 200 with plans');
+
         @file_get_contents("http://127.0.0.1:{$payPort}/?session=" . $s1['id'], false, $ctx401);
         assertPay(str_contains($http_response_header[0] ?? '', '401'), 'unauthenticated GET /?session=... returns 401');
 
@@ -260,6 +274,52 @@ echo json_encode(["ok" => true]);
         ];
         $comp = PayRouterClient::lookupCompany($cfgWithRouter, '5252344078', 'PL');
         assertPay(($comp['ok'] ?? false) === true && ($comp['company']['nip'] ?? '') === '5252344078', 'PayRouterClient::lookupCompany works via signed HMAC router');
+
+        // Dynamic live plans fetch via mock central offers server
+        $mockDir = $tmp . '/mock-offers';
+        mkdir($mockDir, 0700, true);
+        file_put_contents($mockDir . '/api.php', <<<'PHP'
+<?php
+header('Content-Type: application/json');
+echo json_encode([
+    'ok' => true,
+    'channel' => [
+        'channel_id' => $_GET['channel'] ?? 'pay-onitok-com',
+        'plans_sha256' => 'override_onitok_sha',
+        'plans' => [[
+            'id' => 'start',
+            'name' => 'Onitok Start Live',
+            'mode' => 'payment',
+            'interval' => 'one_time',
+            'net_minor' => 555000,
+            'currency' => 'PLN',
+        ]],
+    ],
+]);
+PHP
+        );
+        $mockPort = pickFreePortPay();
+        $pidM = (int)trim((string)shell_exec(sprintf('php -S 127.0.0.1:%d -t %s >/dev/null 2>&1 & echo $!', $mockPort, escapeshellarg($mockDir))));
+        try {
+            $mReady = false;
+            for ($i = 0; $i < 25; $i++) {
+                usleep(80000);
+                if (is_string(@file_get_contents("http://127.0.0.1:{$mockPort}/api.php?op=offers/channel&channel=pay-onitok-com"))) {
+                    $mReady = true;
+                    break;
+                }
+            }
+            assertPay($mReady, 'mock offers server started for pay-onitok-com');
+            $dyn = PayRouterClient::fetchLivePlans([
+                'allow_loopback_urls' => true,
+                'router' => ['api_url' => "http://127.0.0.1:{$mockPort}", 'channel_id' => 'pay-onitok-com'],
+            ]);
+            assertPay($dyn['source'] === 'api.prototypowanie.pl' && (int)$dyn['plans'][0]['net_minor'] === 555000, 'PayRouterClient::fetchLivePlans applies central price updates');
+        } finally {
+            if ($pidM > 0) shell_exec("kill {$pidM} 2>/dev/null || true");
+            @unlink($mockDir . '/api.php');
+            @rmdir($mockDir);
+        }
     } finally {
         if ($pidPay > 0) shell_exec("kill {$pidPay} 2>/dev/null || true");
         if ($pidHook > 0) shell_exec("kill {$pidHook} 2>/dev/null || true");
