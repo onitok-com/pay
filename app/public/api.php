@@ -46,6 +46,17 @@ try {
             'sandbox_enabled' => !empty($cfg['providers']['sandbox']['enabled']),
         ]);
     }
+    if ($op === 'catalog' && $method === 'GET') {
+        $live = PayRouterClient::fetchLivePlans($cfg);
+        $sendJson(200, [
+            'ok' => true,
+            'channel_id' => (string)($cfg['router']['channel_id'] ?? 'pay-onitok-com'),
+            'domain' => 'pay.onitok.com',
+            'source' => $live['source'],
+            'plans_sha256' => $live['plans_sha256'],
+            'plans' => $live['plans'],
+        ]);
+    }
 
     if ($op === 'auth/login' && $method === 'GET') {
         PayAuth::beginLogin($cfg, trim((string)($_GET['session'] ?? '')));
@@ -76,6 +87,7 @@ try {
             'info' => ['title' => 'Onitok Pay API (Auth Required)', 'version' => '1.1.0'],
             'paths' => [
                 '/api.php?op=healthz' => ['get' => ['summary' => 'Stan usługi']],
+                '/api.php?op=catalog' => ['get' => ['summary' => 'Publiczny katalog ofert live z api.prototypowanie.pl']],
                 '/api.php?op=auth/login' => ['get' => ['summary' => 'Logowanie PersonAuth OIDC+PKCE']],
                 '/api.php?op=providers' => ['get' => ['summary' => 'Gotowość operatorów płatności (wymaga logowania)']],
                 '/api.php?op=my-sessions' => ['get' => ['summary' => 'Sesje płatności zalogowanego użytkownika']],
