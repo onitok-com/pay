@@ -325,6 +325,16 @@ PHP
         if ($pidHook > 0) shell_exec("kill {$pidHook} 2>/dev/null || true");
     }
 
+    $gateHtml = PayRenderer::renderLoginGate();
+    assertPay(
+        str_contains($gateHtml, 'onitok-portal-footer')
+        && str_contains($gateHtml, 'portalmenu@9edbccfa3a311e5256540c6ff184ab5e3ac38edd/portalmenu.js')
+        && str_contains($gateHtml, 'https://personauth.com/')
+        && str_contains($gateHtml, 'https://onitok.com/')
+        && str_contains($gateHtml, 'https://onitok.net/'),
+        'PayRenderer includes standardized ecosystem footer and pinned PortalMenu widget'
+    );
+
     echo "PASS onitok-com/pay auth-only 401 gate, ownership check, geo-routing, HMAC, and HTTP endpoints\n";
 } finally {
     array_map('unlink', glob($tmp . '/*') ?: []);

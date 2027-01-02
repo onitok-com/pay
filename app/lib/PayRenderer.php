@@ -381,7 +381,13 @@ HTML;
     .notice { padding:14px 16px; border-radius:10px; margin-bottom:16px; border:1px solid var(--border); font-size:0.9rem; }
     .notice.info { background:rgba(56,189,248,.1); border-color:rgba(56,189,248,.45); }
     .notice.err { background:rgba(248,113,113,.12); border-color:rgba(248,113,113,.45); color:#fecaca; }
-    footer { border-top:1px solid var(--border); padding:22px 0; color:var(--muted); font-size:0.84rem; }
+    footer.onitok-portal-footer { border-top:1px solid var(--border); padding:24px 0 36px; color:var(--muted); font-size:0.84rem; margin-top:24px; }
+    .onitok-foot-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px 16px; padding-bottom:12px; border-bottom:1px solid var(--border); margin-bottom:14px; }
+    .onitok-foot-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:14px 22px; }
+    .onitok-foot-group { display:flex; flex-direction:column; gap:5px; }
+    .onitok-foot-group strong { color:var(--text); font-size:0.78rem; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:2px; }
+    .onitok-foot-group a, .onitok-foot-head a { color:var(--muted); text-decoration:none; }
+    .onitok-foot-group a:hover, .onitok-foot-head a:hover { color:var(--acc); text-decoration:underline; }
   </style>
 </head>
 <body>
@@ -396,13 +402,51 @@ HTML;
     </div>
   </header>
   <main><div class="wrap">{$body}</div></main>
-  <footer>
+  <footer class="onitok-portal-footer">
     <div class="wrap">
-      pay.onitok.com &bull; Portal płatności B2B (tylko dla zalogowanych) &bull;
-      <a href="https://onitok.com/legal/terms.html">Regulamin</a> &bull;
-      <a href="https://onitok.com/legal/privacy.html">RODO</a>
+      <div class="onitok-foot-head">
+        <div><strong>pay.onitok.com</strong> &bull; Portal płatności B2B (tylko dla zalogowanych)</div>
+        <div><a href="https://personauth.com/" target="_blank" rel="noopener">PersonAuth SSO</a> &bull; <a href="mailto:info@prototypowanie.pl">info@prototypowanie.pl</a></div>
+      </div>
+      <div class="onitok-foot-grid">
+        <div class="onitok-foot-group">
+          <strong>Portale onitok.com</strong>
+          <a href="https://onitok.com/">onitok.com</a>
+          <a href="https://admin.onitok.com/">admin.onitok.com</a>
+          <a href="https://user.onitok.com/">user.onitok.com</a>
+          <a href="https://pay.onitok.com/">pay.onitok.com</a>
+          <a href="https://get.onitok.com/">get.onitok.com</a>
+          <a href="https://docs.onitok.com/" target="_blank" rel="noopener">docs.onitok.com</a>
+        </div>
+        <div class="onitok-foot-group">
+          <strong>Ekosystem onitok.net</strong>
+          <a href="https://onitok.net/">onitok.net</a>
+          <a href="https://nano.onitok.net/">nano.onitok.net</a>
+          <a href="https://pi.onitok.net/">pi.onitok.net</a>
+          <a href="https://orin.onitok.net/">orin.onitok.net</a>
+          <a href="https://get.onitok.net/">get.onitok.net</a>
+          <a href="https://docs.onitok.net/">docs.onitok.net</a>
+          <a href="https://nas.onitok.net/">nas.onitok.net</a>
+        </div>
+        <div class="onitok-foot-group">
+          <strong>Infrastruktura i tożsamość</strong>
+          <a href="https://personauth.com/" target="_blank" rel="noopener">PersonAuth SSO</a>
+          <a href="https://personauth.com/api/v1/portal/menu" target="_blank" rel="noopener">Katalog portali PersonAuth</a>
+          <a href="https://github.com/semcod/portalhub" target="_blank" rel="noopener">PortalHub</a>
+          <a href="https://github.com/semcod/portalmenu" target="_blank" rel="noopener">PortalMenu</a>
+        </div>
+        <div class="onitok-foot-group">
+          <strong>Prawne i kontakt</strong>
+          <a href="https://onitok.com/legal/terms.html">Regulamin</a>
+          <a href="https://onitok.com/legal/privacy.html">RODO</a>
+          <a href="https://onitok.com/legal/dpa.html">DPA</a>
+          <a href="https://onitok.com/legal/sla.html">SLA</a>
+          <a href="mailto:info@prototypowanie.pl">info@prototypowanie.pl</a>
+        </div>
+      </div>
     </div>
   </footer>
+  <script src="https://cdn.jsdelivr.net/gh/semcod/portalmenu@9edbccfa3a311e5256540c6ff184ab5e3ac38edd/portalmenu.js" data-portalmenu data-title="PortalHub • PersonAuth" defer></script>
 </body>
 </html>
 HTML;
